@@ -9,6 +9,9 @@ import os
 os.environ['OMP_NUM_THREADS'] = '1'
 
 
+_DEDUP_COLLECTION_SIZE = 10
+
+
 class LongTermMemoryStore:
     """
     Manages long-term memory storage for users.
@@ -146,8 +149,8 @@ class LongTermMemoryStore:
 
         print(f"Search Memory: size={len(collection.memories)}\n=> {query}")
 
-        # if self._needs_deduplication(collection):
-        # collection = await self._deduplicate_and_save(api_key, collection)
+        if self._needs_deduplication(collection):
+            collection = await self._deduplicate_and_save(api_key, collection)
 
         try:
             embeddings = np.array(
@@ -182,7 +185,6 @@ class LongTermMemoryStore:
         # TODO:
         return True  # TODO: remove
 
-        _DEDUP_COLLECTION_SIZE = 10
         if len(collection.memories) < _DEDUP_COLLECTION_SIZE:
             return False
 
@@ -203,8 +205,14 @@ class LongTermMemoryStore:
         # 2. Update last_deduplicated_at as now
         # 3. Save deduplicated memories
         # 4. Return deduplicated collection
-        # TODO:
-        raise NotImplementedError()
+        memories = self._deduplicate_fast(memories=collection.memories)
+        collection.memories = memories
+        collection.last_deduplicated_at = datetime.now(UTC)
+
+        print(f"=> Deduplicate memory collection: {len(collection.memories)}")
+
+        await self._save_memories(api_key, collection)
+        return collection
 
     def _deduplicate_fast(self, memories: list[Memory]) -> list[Memory]:
         """
@@ -215,13 +223,44 @@ class LongTermMemoryStore:
         - Mark duplicates based on similarity threshold (cosine similarity > 0.75)
         - Keep memory with higher importance
         """
-        # TODO:
         # This is the hard part 🔥🔥🔥
         # You need to deduplicate memories, duplicates are the memories that have 75% similarity.
         # Among duplicates remember about `importance`, most important have more priorities to survive
         # It must be fast, it is possible to do for O(n log n), probably you can find faster way (share with community if do 😉)
         # Return deduplicated memories
-        raise NotImplementedError()
+        embeddings = np.array(
+            [m.embedding for m in memories]).astype('float32')
+        n = len(embeddings)
+        normalized_embeddings = embeddings / \
+            np.linalg.norm(embeddings, axis=1, keepdims=True)
+
+        index = faiss.IndexFlatIP(normalized_embeddings.shape[1])
+        index.add(normalized_embeddings)
+
+        k = min(_DEDUP_COLLECTION_SIZE, n)
+        similarities, indices = index.search(normalized_embeddings, k)
+
+        duplicates_to_remove = set()
+        for i in range(n):
+            if i in duplicates_to_remove:
+                continue
+
+            for j in range(1, k):
+                neighbor_idx = indices[i][j]
+
+                if neighbor_idx in duplicates_to_remove:
+                    continue
+
+                if similarities[i][j] > 0.75:
+                    if memories[i].data.importance >= memories[neighbor_idx].data.importance:
+                        duplicates_to_remove.add(neighbor_idx)
+                    else:
+                        duplicates_to_remove.add(i)
+                        break
+
+        deduplicated = [m for i, m in enumerate(
+            memories) if i not in duplicates_to_remove]
+        return deduplicated
 
     async def delete_all_memories(self, api_key: str, ) -> str:
         """
