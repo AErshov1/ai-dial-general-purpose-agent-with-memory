@@ -1,0 +1,5 @@
+__pycache__
+.venv
+core/keys.json
+core-logs
+core-data
